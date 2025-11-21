@@ -57,6 +57,49 @@ def get_device_info():
         "Android Version": android_version
     }
 
+def get_uptime():
+    """Retrieves device uptime."""
+    # Try 'uptime' command first (available on most modern Androids via toybox)
+    output = run_adb_command(["adb", "shell", "uptime"])
+    if output:
+        # Output example: " 10:00:00 up 1 day,  1:00,  0 users,  load average: 0.00, 0.00, 0.00"
+        # We just want the "up ..." part usually, but the whole string is informative.
+        # Let's clean it up a bit.
+        return output.strip()
+
+    # Fallback to /proc/uptime
+    output = run_adb_command(["adb", "shell", "cat", "/proc/uptime"])
+    if output:
+        try:
+            seconds = float(output.split()[0])
+            hours = int(seconds // 3600)
+            minutes = int((seconds % 3600) // 60)
+            return f"{hours} hours, {minutes} minutes"
+        except (ValueError, IndexError):
+            pass
+
+    return "Unknown"
+
+def get_display_info():
+    """Retrieves display resolution and density."""
+    size = run_adb_command(["adb", "shell", "wm", "size"])
+    density = run_adb_command(["adb", "shell", "wm", "density"])
+
+    info = {}
+    if size:
+        # Output: Physical size: 1440x3120
+        info["Resolution"] = size.split(":")[-1].strip()
+    else:
+        info["Resolution"] = "Unknown"
+
+    if density:
+        # Output: Physical density: 560
+        info["Density"] = density.split(":")[-1].strip()
+    else:
+        info["Density"] = "Unknown"
+
+    return info
+
 def get_battery_status():
     """Retrieves battery status."""
     output = run_adb_command(["adb", "shell", "dumpsys", "battery"])
@@ -70,17 +113,27 @@ def get_battery_status():
             key, value = line.split(": ", 1)
             info[key] = value
 
+    # Try to get cycle count from sysfs (common on Pixels)
+    cycle_count = run_adb_command(["adb", "shell", "cat", "/sys/class/power_supply/battery/cycle_count"])
+    if cycle_count and cycle_count.strip().isdigit():
+        info["cycle_count"] = cycle_count.strip()
+
     # Map constants if possible (simplified)
     status_map = {"1": "Unknown", "2": "Charging", "3": "Discharging", "4": "Not charging", "5": "Full"}
     health_map = {"1": "Unknown", "2": "Good", "3": "Overheat", "4": "Dead", "5": "Over voltage", "6": "Unspecified failure", "7": "Cold"}
 
-    return {
+    battery_data = {
         "Level": info.get("level", "Unknown") + "%",
         "Status": status_map.get(info.get("status"), info.get("status", "Unknown")),
         "Health": health_map.get(info.get("health"), info.get("health", "Unknown")),
         "Temperature": str(int(info.get("temperature", 0)) / 10) + "°C", # Temp is usually in tenths of a degree
         "Technology": info.get("technology", "Unknown")
     }
+
+    if "cycle_count" in info:
+        battery_data["Cycle Count"] = info["cycle_count"]
+
+    return battery_data
 
 def get_storage_info():
     """Retrieves internal storage usage."""
@@ -192,7 +245,11 @@ def main():
     print("Device connected. Gathering information...")
 
     device_info = get_device_info()
+    device_info["Uptime"] = get_uptime() # Add uptime to device info
     print_section("Device Information", device_info)
+
+    display_info = get_display_info()
+    print_section("Display Information", display_info)
 
     battery_info = get_battery_status()
     print_section("Battery Status", battery_info)
